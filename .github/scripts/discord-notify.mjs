@@ -192,9 +192,24 @@ export async function sendDiscordEmbed({
   }
 }
 
-function wrapEmbed(webhookUrl, embed, repo) {
+function dedupeUrls(urls) {
+  const seen = new Set();
+  for (const raw of Array.isArray(urls) ? urls : [urls]) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed) seen.add(trimmed);
+  }
+  return [...seen];
+}
+
+function getInfraFeedWebhook(env) {
+  return env.DISCORD_WEBHOOK_INFRA_FEED?.trim() || env.DISCORD_WEBHOOK_BE_FEED?.trim() || '';
+}
+
+function wrapEmbed(webhookUrls, embed, repo) {
+  const urls = dedupeUrls(webhookUrls);
   return {
-    webhookUrl,
+    webhookUrl: urls[0] || '',
+    webhookUrls: urls,
     username: DEFAULT_USERNAME,
     embeds: [{ ...embed, footer: { text: repo } }],
   };
@@ -224,7 +239,7 @@ function buildPullRequest(payload, env, repo) {
     });
   }
 
-  return wrapEmbed(env.DISCORD_WEBHOOK_PR_REVIEW, {
+  return wrapEmbed([env.DISCORD_WEBHOOK_INFRA_FEED, env.DISCORD_WEBHOOK_PR_REVIEW], {
     title: `[Config] ${isMerged ? 'PR이 머지되었습니다' : openLabel} (#${pr.number})`,
     url: pr.html_url,
     description: pr.title,
@@ -245,7 +260,7 @@ function buildPullRequestReview(payload, env, repo) {
 
   const approved = state === 'approved';
   const body = sanitizeText(review.body);
-  return wrapEmbed(env.DISCORD_WEBHOOK_PR_REVIEW, {
+  return wrapEmbed(getInfraFeedWebhook(env), {
     title: `[Config] ${approved ? 'PR 리뷰가 승인되었습니다' : 'PR 변경 요청이 등록되었습니다'} (#${pr.number})`,
     url: review.html_url || pr.html_url,
     description: body ? `${pr.title}\n\n${body}` : pr.title,
@@ -281,7 +296,7 @@ function buildPush(payload, env, repo) {
     fields.push({ name: '비교 링크', value: `[변경 내역 비교](${payload.compare})`, inline: false });
   }
 
-  return wrapEmbed(env.DISCORD_WEBHOOK_INFRA_FEED?.trim() || env.DISCORD_WEBHOOK_BE_FEED, {
+  return wrapEmbed(getInfraFeedWebhook(env), {
     title: '[Config] main 브랜치에 변경이 반영되었습니다',
     url: payload.compare,
     color: 0x2ecc71,
@@ -312,7 +327,7 @@ function buildWorkflowRun(payload, env, repo) {
   }
 
   const isPrRules = wf.name === 'pr-rules' || String(wf.path || '').endsWith('/pr-rules.yml');
-  return wrapEmbed(isPrRules ? env.DISCORD_WEBHOOK_PR_REVIEW : env.DISCORD_WEBHOOK_CI_ALERT, {
+  return wrapEmbed(isPrRules ? getInfraFeedWebhook(env) : env.DISCORD_WEBHOOK_CI_ALERT, {
     title: `[Config] 워크플로 실패: ${wf.name || 'CI'}`,
     url: wf.html_url,
     description: wf.display_title || String(wf.head_commit?.message || '').split('\n')[0],
@@ -354,7 +369,13 @@ export async function run({
 
   const notification = buildEventNotification(env.GITHUB_EVENT_NAME, eventPayload, env);
   if (!notification) return { ok: true, skipped: true, reason: 'ignored_event' };
-  return sendDiscordEmbed({ ...notification, fetchImpl, timeoutMs, logger });
+
+  const targets = notification.webhookUrls?.length ? notification.webhookUrls : [notification.webhookUrl];
+  const results = [];
+  for (const webhookUrl of targets) {
+    results.push(await sendDiscordEmbed({ ...notification, webhookUrl, fetchImpl, timeoutMs, logger }));
+  }
+  return results.length === 1 ? results[0] : { ok: results.every((r) => r.ok), results };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

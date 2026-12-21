@@ -156,7 +156,7 @@ test('sendDiscordEmbed: AI 표시·로봇 이모지·엠 대시 제거 및 Disco
   assert.ok(totalChars <= 6000);
 });
 
-test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(0x9B59B6)로 PR_REVIEW 전송', () => {
+test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(0x9B59B6)로 INFRA_FEED + PR_REVIEW 이중 전송', () => {
   const opened = buildEventNotification(
     'pull_request',
     {
@@ -178,7 +178,7 @@ test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(
     BASE_ENV,
   );
   assert.ok(opened);
-  assert.equal(opened.webhookUrl, VALID_PR_WEBHOOK);
+  assert.deepEqual(opened.webhookUrls, [VALID_INFRA_WEBHOOK, VALID_PR_WEBHOOK]);
   assert.equal(opened.embeds[0].color, 0x5865f2);
   assert.match(opened.embeds[0].title, /^\[Config\]/);
 
@@ -200,6 +200,7 @@ test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(
     BASE_ENV,
   );
   assert.ok(reopened);
+  assert.deepEqual(reopened.webhookUrls, [VALID_INFRA_WEBHOOK, VALID_PR_WEBHOOK]);
   assert.equal(reopened.embeds[0].color, 0x5865f2);
 
   const ready = buildEventNotification(
@@ -220,6 +221,7 @@ test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(
     BASE_ENV,
   );
   assert.ok(ready);
+  assert.deepEqual(ready.webhookUrls, [VALID_INFRA_WEBHOOK, VALID_PR_WEBHOOK]);
   assert.equal(ready.embeds[0].color, 0x5865f2);
 
   const merged = buildEventNotification(
@@ -241,9 +243,20 @@ test('pull_request: 오픈·리뷰 준비는 파랑(0x5865F2), 머지는 보라(
     BASE_ENV,
   );
   assert.ok(merged);
-  assert.equal(merged.webhookUrl, VALID_PR_WEBHOOK);
+  assert.deepEqual(merged.webhookUrls, [VALID_INFRA_WEBHOOK, VALID_PR_WEBHOOK]);
   assert.equal(merged.embeds[0].color, 0x9b59b6);
   assert.match(merged.embeds[0].title, /^\[Config\]/);
+
+  const deduped = buildEventNotification(
+    'pull_request',
+    {
+      action: 'opened',
+      pull_request: { number: 17, title: '중복 URL 확인', draft: false, merged: false },
+    },
+    { ...BASE_ENV, DISCORD_WEBHOOK_INFRA_FEED: VALID_PR_WEBHOOK },
+  );
+  assert.ok(deduped);
+  assert.deepEqual(deduped.webhookUrls, [VALID_PR_WEBHOOK]);
 });
 
 test('pull_request: Draft PR 및 머지되지 않은 closed PR은 무시', () => {
@@ -268,29 +281,34 @@ test('pull_request: Draft PR 및 머지되지 않은 closed PR은 무시', () =>
   assert.equal(closedUnmerged, null);
 });
 
-test('pull_request_review: approved·changes_requested만 전송, Bot·commented는 무시', () => {
-  const approved = buildEventNotification(
-    'pull_request_review',
-    {
-      action: 'submitted',
-      review: {
-        state: 'approved',
-        body: '설정 값 확인했습니다.',
-        html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/pull/12#pullrequestreview-1',
-        user: { login: 'teammate', type: 'User' },
-      },
-      pull_request: {
-        number: 12,
-        title: 'gateway-service 설정 추가',
-        html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/pull/12',
-        user: { login: 'junseo' },
-      },
+test('pull_request_review: approved·changes_requested는 INFRA_FEED(폴백 BE_FEED) 전송, Bot·commented는 무시', () => {
+  const approvedPayload = {
+    action: 'submitted',
+    review: {
+      state: 'approved',
+      body: '설정 값 확인했습니다.',
+      html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/pull/12#pullrequestreview-1',
+      user: { login: 'teammate', type: 'User' },
     },
-    BASE_ENV,
-  );
+    pull_request: {
+      number: 12,
+      title: 'gateway-service 설정 추가',
+      html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/pull/12',
+      user: { login: 'junseo' },
+    },
+  };
+  const approved = buildEventNotification('pull_request_review', approvedPayload, BASE_ENV);
   assert.ok(approved);
-  assert.equal(approved.webhookUrl, VALID_PR_WEBHOOK);
+  assert.equal(approved.webhookUrl, VALID_INFRA_WEBHOOK);
   assert.match(approved.embeds[0].title, /^\[Config\]/);
+
+  const approvedFallback = buildEventNotification(
+    'pull_request_review',
+    approvedPayload,
+    { ...BASE_ENV, DISCORD_WEBHOOK_INFRA_FEED: '' },
+  );
+  assert.ok(approvedFallback);
+  assert.equal(approvedFallback.webhookUrl, VALID_FEED_WEBHOOK);
 
   const changesRequested = buildEventNotification(
     'pull_request_review',
@@ -311,7 +329,7 @@ test('pull_request_review: approved·changes_requested만 전송, Bot·commented
     BASE_ENV,
   );
   assert.ok(changesRequested);
-  assert.equal(changesRequested.webhookUrl, VALID_PR_WEBHOOK);
+  assert.equal(changesRequested.webhookUrl, VALID_INFRA_WEBHOOK);
 
   const commented = buildEventNotification(
     'pull_request_review',
@@ -391,29 +409,34 @@ test('push: main 브랜치는 INFRA_FEED 우선 전송(미설정 시 BE_FEED 폴
   assert.equal(otherBranch, null);
 });
 
-test('workflow_run: pr-rules 실패는 PR_REVIEW로 전송, 일반 CI 실패는 CI_ALERT, 성공 및 자기 자신은 무시', () => {
-  const failed = buildEventNotification(
-    'workflow_run',
-    {
-      action: 'completed',
-      workflow_run: {
-        name: 'pr-rules',
-        path: '.github/workflows/pr-rules.yml',
-        conclusion: 'failure',
-        head_branch: 'feat/20-bad-branch',
-        html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/actions/runs/999',
-        display_title: '설정 변경 PR',
-        actor: { login: 'junseo' },
-        pull_requests: [{ number: 20 }],
-      },
+test('workflow_run: pr-rules 실패는 INFRA_FEED(폴백 BE_FEED)로 전송, 일반 CI 실패는 CI_ALERT, 성공 및 자기 자신은 무시', () => {
+  const prRulesPayload = {
+    action: 'completed',
+    workflow_run: {
+      name: 'pr-rules',
+      path: '.github/workflows/pr-rules.yml',
+      conclusion: 'failure',
+      head_branch: 'feat/20-bad-branch',
+      html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/actions/runs/999',
+      display_title: '설정 변경 PR',
+      actor: { login: 'junseo' },
+      pull_requests: [{ number: 20 }],
     },
-    BASE_ENV,
-  );
+  };
+  const failed = buildEventNotification('workflow_run', prRulesPayload, BASE_ENV);
   assert.ok(failed);
-  assert.equal(failed.webhookUrl, VALID_PR_WEBHOOK);
+  assert.equal(failed.webhookUrl, VALID_INFRA_WEBHOOK);
   assert.equal(failed.embeds[0].color, 0xed4245);
   assert.match(failed.embeds[0].title, /^\[Config\]/);
   assert.match(failed.embeds[0].title, /pr-rules/);
+
+  const failedFallback = buildEventNotification(
+    'workflow_run',
+    prRulesPayload,
+    { ...BASE_ENV, DISCORD_WEBHOOK_INFRA_FEED: '' },
+  );
+  assert.ok(failedFallback);
+  assert.equal(failedFallback.webhookUrl, VALID_FEED_WEBHOOK);
 
   const otherCiFailed = buildEventNotification(
     'workflow_run',
@@ -488,4 +511,57 @@ test('run: end-to-end mock fetch로 이벤트 라우팅 및 allowed_mentions 포
   assert.equal(requests[0].url, VALID_INFRA_WEBHOOK);
   assert.deepEqual(requests[0].body.allowed_mentions, { parse: [] });
   assert.match(requests[0].body.embeds[0].title, /^\[Config\]/);
+
+  const prRequests = [];
+  const prRes = await run({
+    env: { ...BASE_ENV, GITHUB_EVENT_NAME: 'pull_request' },
+    payload: {
+      action: 'opened',
+      pull_request: {
+        number: 25,
+        title: 'feat: 이중 전송 확인',
+        draft: false,
+        merged: false,
+        html_url: 'https://github.com/LGCNS-AM06-Final-TEAM4/config/pull/25',
+        user: { login: 'junseo' },
+        head: { ref: 'feat/25-dual' },
+        base: { ref: 'main' },
+      },
+    },
+    fetchImpl: async (url, init) => {
+      prRequests.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 204 };
+    },
+    logger: createMockLogger(),
+  });
+  assert.equal(prRes.ok, true);
+  assert.deepEqual(prRequests.map((r) => r.url), [VALID_INFRA_WEBHOOK, VALID_PR_WEBHOOK]);
+  assert.deepEqual(prRequests[0].body.allowed_mentions, { parse: [] });
+  assert.deepEqual(prRequests[1].body.allowed_mentions, { parse: [] });
+
+  const dedupeRequests = [];
+  const dedupeRes = await run({
+    env: {
+      ...BASE_ENV,
+      GITHUB_EVENT_NAME: 'pull_request',
+      DISCORD_WEBHOOK_INFRA_FEED: VALID_PR_WEBHOOK,
+    },
+    payload: {
+      action: 'closed',
+      pull_request: {
+        number: 25,
+        title: 'feat: 중복 URL 1회 전송',
+        draft: false,
+        merged: true,
+        user: { login: 'junseo' },
+      },
+    },
+    fetchImpl: async (url, init) => {
+      dedupeRequests.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 204 };
+    },
+    logger: createMockLogger(),
+  });
+  assert.equal(dedupeRes.ok, true);
+  assert.deepEqual(dedupeRequests.map((r) => r.url), [VALID_PR_WEBHOOK]);
 });
