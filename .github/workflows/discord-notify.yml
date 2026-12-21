@@ -1,0 +1,49 @@
+name: discord-notify
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted]
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["pr-rules"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 신뢰 브랜치(main) 체크아웃
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Node.js 22 설정
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Discord 알림 전송
+        env:
+          DISCORD_WEBHOOK_PR_REVIEW: ${{ secrets.DISCORD_WEBHOOK_PR_REVIEW }}
+          DISCORD_WEBHOOK_CI_ALERT: ${{ secrets.DISCORD_WEBHOOK_CI_ALERT }}
+          DISCORD_WEBHOOK_BE_FEED: ${{ secrets.DISCORD_WEBHOOK_BE_FEED }}
+          DISCORD_WEBHOOK_INFRA_FEED: ${{ secrets.DISCORD_WEBHOOK_INFRA_FEED }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -f .github/scripts/discord-notify.mjs ]; then
+            node .github/scripts/discord-notify.mjs
+          else
+            echo "discord-notify.mjs not on main yet, skipping"
+          fi
